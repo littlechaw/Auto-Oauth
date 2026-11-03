@@ -344,8 +344,30 @@ async function getPhoneSmsSession() {
   return stored[PHONE_SMS_SESSION_KEY] || null;
 }
 
-async function savePhoneSmsSession(session) {
-  await chrome.storage.local.set({ [PHONE_SMS_SESSION_KEY]: session });
+let phoneSmsSessionWrites = Promise.resolve();
+
+function queuePhoneSmsSessionWrite(write) {
+  const task = phoneSmsSessionWrites.then(write);
+  phoneSmsSessionWrites = task.catch(() => {});
+  return task;
+}
+
+async function savePhoneSmsSession(session, generation) {
+  return queuePhoneSmsSessionWrite(async () => {
+    if (generation !== undefined && generation !== phoneSmsPollGeneration) return false;
+    await chrome.storage.local.set({ [PHONE_SMS_SESSION_KEY]: session });
+    return true;
+  });
+}
+
+async function clearPhoneSmsSession(session) {
+  return queuePhoneSmsSessionWrite(async () => {
+    const current = await getPhoneSmsSession();
+    if (current?.activation?.activationId !== session.activation.activationId) return false;
+    await chrome.storage.local.remove(PHONE_SMS_SESSION_KEY);
+    renderPhoneSmsSession(null);
+    return true;
+  });
 }
 
 async function getPhoneSmsStaleOrders() {
@@ -362,7 +384,7 @@ function renderPhoneSmsStaleOrders(orders) {
     phoneSms.stale.classList.add('hidden');
     return;
   }
-  phoneSms.staleText.textContent = `${orders.length} 个旧订单待取消（下单 2 分钟内平台拒绝取消），可稍后点“重试取消”退款`;
+  phoneSms.staleText.textContent = `${orders.length} 个旧订单待处理，可点“重试取消”重试退款或清理已结束订单`;
   phoneSms.stale.classList.remove('hidden');
 }
 
@@ -387,6 +409,9 @@ async function copyPhoneSmsText(text) {
 function renderPhoneSmsSession(session) {
   const activation = session?.activation;
   if (!activation) {
+    phoneSms.numberValue.textContent = '';
+    phoneSms.numberMeta.textContent = '';
+    phoneSms.codeValue.textContent = '';
     phoneSms.number.classList.add('hidden');
     phoneSms.code.classList.add('hidden');
     phoneSms.orderActions.classList.add('hidden');
@@ -414,8 +439,17 @@ function renderPhoneSmsPollStatus(session) {
 
 let phoneSmsPollTimer = null;
 let phoneSmsPollBusy = false;
+let phoneSmsPollGeneration = 0;
+let phoneSmsOrderBusy = false;
+
+function setPhoneSmsOrderBusy(busy) {
+  phoneSmsOrderBusy = busy;
+  [phoneSms.acquire, phoneSms.retry, phoneSms.finish, phoneSms.cancel, phoneSms.staleRetry]
+    .forEach((button) => { button.disabled = busy; });
+}
 
 function stopPhoneSmsPolling() {
+  phoneSmsPollGeneration += 1;
   if (phoneSmsPollTimer) {
     clearInterval(phoneSmsPollTimer);
     phoneSmsPollTimer = null;
@@ -425,41 +459,48 @@ function stopPhoneSmsPolling() {
 
 function startPhoneSmsPolling(session, apiKey) {
   stopPhoneSmsPolling();
-  session.poll = { ...session.poll, status: 'polling', startedAt: session.poll.startedAt || Date.now() };
+  const generation = phoneSmsPollGeneration;
+  session.poll = { pollCount: 0, ...session.poll, status: 'polling', startedAt: session.poll?.startedAt || Date.now() };
   phoneSmsPollTimer = setInterval(async () => {
-    if (phoneSmsPollBusy) return;
+    if (phoneSmsPollBusy || generation !== phoneSmsPollGeneration) return;
     phoneSmsPollBusy = true;
     try {
       const result = await HeroSmsClient.fetchActivationStatus(apiKey, session.activation.activationId);
+      if (generation !== phoneSmsPollGeneration) return;
       session.poll.pollCount += 1;
       session.poll.lastStatus = result.text;
       if (result.code) {
         session.poll.status = 'received';
         session.poll.code = result.code;
+        await savePhoneSmsSession(session, generation);
+        if (generation !== phoneSmsPollGeneration) return;
         stopPhoneSmsPolling();
-        await savePhoneSmsSession(session);
         renderPhoneSmsSession(session);
         setPhoneSmsStatus(`已收到验证码：${result.code}。请复制使用，完成后点击“完成订单”。`);
         return;
       }
-      await savePhoneSmsSession(session);
+      await savePhoneSmsSession(session, generation);
+      if (generation !== phoneSmsPollGeneration) return;
       renderPhoneSmsPollStatus(session);
       if (Date.now() - session.poll.startedAt >= HeroSmsClient.POLL_TIMEOUT_MS) {
-        stopPhoneSmsPolling();
         session.poll.status = 'timeout';
-        await savePhoneSmsSession(session);
+        await savePhoneSmsSession(session, generation);
+        if (generation !== phoneSmsPollGeneration) return;
+        stopPhoneSmsPolling();
         renderPhoneSmsSession(session);
         setPhoneSmsStatus('轮询超时（3 分钟）未收到验证码。可点击“取消退款”换号重试。', 'error');
       }
     } catch (error) {
-      stopPhoneSmsPolling();
+      if (generation !== phoneSmsPollGeneration) return;
       session.poll.status = 'error';
       session.poll.error = error.message;
-      await savePhoneSmsSession(session);
+      await savePhoneSmsSession(session, generation);
+      if (generation !== phoneSmsPollGeneration) return;
+      stopPhoneSmsPolling();
       renderPhoneSmsSession(session);
       setPhoneSmsStatus(error.message || '轮询出错。', 'error');
     } finally {
-      phoneSmsPollBusy = false;
+      if (generation === phoneSmsPollGeneration) phoneSmsPollBusy = false;
     }
   }, HeroSmsClient.POLL_INTERVAL_MS);
 }
@@ -482,25 +523,26 @@ async function placeNewPhoneSmsNumber(apiKey, countryId) {
 }
 
 async function acquirePhoneSmsNumber() {
-  const config = await getPhoneSmsConfig();
-  const apiKey = String(config.apiKey || '').trim();
-  if (!apiKey) throw new Error('请先填写 HeroSMS API Key。');
-  const countryId = Number(phoneSms.country.value);
-  phoneSms.acquire.disabled = true;
+  if (phoneSmsOrderBusy) return;
+  setPhoneSmsOrderBusy(true);
   try {
+    const config = await getPhoneSmsConfig();
+    const apiKey = String(config.apiKey || '').trim();
+    if (!apiKey) throw new Error('请先填写 HeroSMS API Key。');
+    const countryId = Number(phoneSms.country.value);
     await placeNewPhoneSmsNumber(apiKey, countryId);
   } catch (error) {
     setPhoneSmsStatus(error.message || '获取号码失败。', 'error');
   } finally {
-    phoneSms.acquire.disabled = false;
+    setPhoneSmsOrderBusy(false);
   }
 }
 
 // 取消当前订单，返回 { ok, error }。下单 2 分钟内平台会拒绝（EARLY_CANCEL_DENIED）。
 async function cancelPhoneSmsOrder(session, apiKey) {
   try {
-    await HeroSmsClient.setActivationStatus(apiKey, session.activation.activationId, HeroSmsClient.STATUS_CANCEL);
-    return { ok: true };
+    const result = await HeroSmsClient.closeActivation(apiKey, session.activation.activationId, HeroSmsClient.STATUS_CANCEL);
+    return { ok: true, ...result };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -508,14 +550,14 @@ async function cancelPhoneSmsOrder(session, apiKey) {
 
 // 换号重试：先取消旧订单（被拒则记入待取消列表），再下单新号码。
 async function replacePhoneSmsNumber() {
-  const config = await getPhoneSmsConfig();
-  const apiKey = String(config.apiKey || '').trim();
-  if (!apiKey) throw new Error('请先填写 HeroSMS API Key。');
-  const session = await getPhoneSmsSession();
-  if (!session?.activation) throw new Error('当前没有已获取的号码，请直接点击“获取号码”。');
-  phoneSms.retry.disabled = true;
-  phoneSms.acquire.disabled = true;
+  if (phoneSmsOrderBusy) return;
+  setPhoneSmsOrderBusy(true);
   try {
+    const config = await getPhoneSmsConfig();
+    const apiKey = String(config.apiKey || '').trim();
+    if (!apiKey) throw new Error('请先填写 HeroSMS API Key。');
+    const session = await getPhoneSmsSession();
+    if (!session?.activation) throw new Error('当前没有已获取的号码，请直接点击“获取号码”。');
     stopPhoneSmsPolling();
     const cancel = await cancelPhoneSmsOrder(session, apiKey);
     if (!cancel.ok) {
@@ -530,13 +572,15 @@ async function replacePhoneSmsNumber() {
       await savePhoneSmsStaleOrders(stale);
       renderPhoneSmsStaleOrders(stale);
     }
+    await clearPhoneSmsSession(session);
+    const oldOrderMessage = cancel.alreadyEnded ? '旧订单已结束，已清理本地记录' : '旧订单已取消退款';
     setPhoneSmsStatus(
-      cancel.ok ? '旧订单已取消退款，正在同国家获取新号码…' : `旧订单暂时无法取消（${cancel.error}），已保留待稍后重试；正在同国家获取新号码…`,
+      cancel.ok ? `${oldOrderMessage}，正在同国家获取新号码…` : `旧订单暂时无法取消（${cancel.error}），已保留待稍后重试；正在同国家获取新号码…`,
       cancel.ok ? '' : 'error',
     );
     await placeNewPhoneSmsNumber(apiKey, session.activation.countryId);
     setPhoneSmsStatus(
-      cancel.ok ? '新号码已获取，旧订单已退款。' : `新号码已获取。旧订单未取消：${cancel.error}，可稍后在下方“重试取消”。`,
+      cancel.ok ? `新号码已获取。${oldOrderMessage}。` : `新号码已获取。旧订单未取消：${cancel.error}，可稍后在下方“重试取消”。`,
       cancel.ok ? '' : 'error',
     );
     // 页面自动化在报错后暂停，换号完成后重新调度，粘贴新号码后会自动继续。
@@ -544,24 +588,24 @@ async function replacePhoneSmsNumber() {
   } catch (error) {
     setPhoneSmsStatus(error.message || '换号失败。', 'error');
   } finally {
-    phoneSms.retry.disabled = false;
-    phoneSms.acquire.disabled = false;
+    setPhoneSmsOrderBusy(false);
   }
 }
 
 // 重试取消待取消的旧订单（2 分钟锁定期过后即可成功）。
 async function retryStaleCancellations() {
-  const config = await getPhoneSmsConfig();
-  const apiKey = String(config.apiKey || '').trim();
-  if (!apiKey) throw new Error('请先填写 HeroSMS API Key。');
-  const orders = await getPhoneSmsStaleOrders();
-  if (!orders.length) return;
-  phoneSms.staleRetry.disabled = true;
+  if (phoneSmsOrderBusy) return;
+  setPhoneSmsOrderBusy(true);
   try {
+    const config = await getPhoneSmsConfig();
+    const apiKey = String(config.apiKey || '').trim();
+    if (!apiKey) throw new Error('请先填写 HeroSMS API Key。');
+    const orders = await getPhoneSmsStaleOrders();
+    if (!orders.length) return;
     const remaining = [];
     for (const order of orders) {
       try {
-        await HeroSmsClient.setActivationStatus(apiKey, order.activationId, HeroSmsClient.STATUS_CANCEL);
+        await HeroSmsClient.closeActivation(apiKey, order.activationId, HeroSmsClient.STATUS_CANCEL);
       } catch (error) {
         order.error = error.message;
         order.attemptedAt = Date.now();
@@ -571,30 +615,37 @@ async function retryStaleCancellations() {
     await savePhoneSmsStaleOrders(remaining);
     renderPhoneSmsStaleOrders(remaining);
     setPhoneSmsStatus(
-      remaining.length ? `仍有 ${remaining.length} 个旧订单取消失败：${remaining[0].error}` : '所有旧订单均已取消退款。',
+      remaining.length ? `仍有 ${remaining.length} 个旧订单取消失败：${remaining[0].error}` : '旧订单已处理：取消成功或已确认结束，本地待处理记录已清理。',
       remaining.length ? 'error' : '',
     );
   } finally {
-    phoneSms.staleRetry.disabled = false;
+    setPhoneSmsOrderBusy(false);
   }
 }
 
 async function finishPhoneSmsOrder(statusCode, label) {
-  const session = await getPhoneSmsSession();
-  if (!session?.activation) return;
-  stopPhoneSmsPolling();
-  const config = await getPhoneSmsConfig();
-  const apiKey = String(config.apiKey || '').trim();
+  if (phoneSmsOrderBusy) return;
+  setPhoneSmsOrderBusy(true);
   try {
-    if (apiKey) await HeroSmsClient.setActivationStatus(apiKey, session.activation.activationId, statusCode);
-  } catch (error) {
-    renderPhoneSmsSession(session);
-    setPhoneSmsStatus(error.message || '平台状态更新失败。', 'error');
-    return;
+    const session = await getPhoneSmsSession();
+    if (!session?.activation) return;
+    stopPhoneSmsPolling();
+    const config = await getPhoneSmsConfig();
+    const apiKey = String(config.apiKey || '').trim();
+    let result;
+    try {
+      result = await HeroSmsClient.closeActivation(apiKey, session.activation.activationId, statusCode);
+    } catch (error) {
+      renderPhoneSmsSession(session);
+      setPhoneSmsStatus(error.message || '平台状态更新失败。', 'error');
+      return;
+    }
+    if (await clearPhoneSmsSession(session)) {
+      setPhoneSmsStatus(result.alreadyEnded ? '平台订单已结束或不存在，已清理本地记录，可重新获取号码。' : `${label}完成。`);
+    }
+  } finally {
+    setPhoneSmsOrderBusy(false);
   }
-  await chrome.storage.local.remove(PHONE_SMS_SESSION_KEY);
-  renderPhoneSmsSession(null);
-  setPhoneSmsStatus(`${label}完成。`);
 }
 
 async function queryPhoneSmsBalance() {
@@ -613,26 +664,48 @@ async function queryPhoneSmsBalance() {
 }
 
 async function initPhoneSms() {
-  const [config, session, stale] = await Promise.all([getPhoneSmsConfig(), getPhoneSmsSession(), getPhoneSmsStaleOrders()]);
-  phoneSms.apiKey.value = config.apiKey || '';
-  if (config.countryId) phoneSms.country.value = String(config.countryId);
-  renderPhoneSmsStaleOrders(stale);
-  if (!session?.activation) return;
-  renderPhoneSmsSession(session);
-  const apiKey = String(config.apiKey || '').trim();
-  if (session.poll?.status === 'polling') {
+  setPhoneSmsOrderBusy(true);
+  try {
+    const [config, session, stale] = await Promise.all([getPhoneSmsConfig(), getPhoneSmsSession(), getPhoneSmsStaleOrders()]);
+    phoneSms.apiKey.value = config.apiKey || '';
+    if (config.countryId) phoneSms.country.value = String(config.countryId);
+    renderPhoneSmsStaleOrders(stale);
+    if (!session?.activation) return;
+    renderPhoneSmsSession(session);
+    const apiKey = String(config.apiKey || '').trim();
     if (apiKey) {
-      renderPhoneSmsPollStatus(session);
-      startPhoneSmsPolling(session, apiKey);
-    } else {
-      setPhoneSmsStatus('轮询已暂停：缺少 HeroSMS API Key。', 'error');
+      try {
+        setPhoneSmsStatus('正在核对平台订单状态…');
+        if (!await HeroSmsClient.hasActiveActivation(apiKey, session.activation.activationId)) {
+          stopPhoneSmsPolling();
+          if (await clearPhoneSmsSession(session)) {
+            setPhoneSmsStatus('平台订单已结束或不存在，已清理本地记录，可重新获取号码。');
+          }
+          return;
+        }
+      } catch (error) {
+        setPhoneSmsStatus(`无法核对平台订单，已保留本地记录：${error.message}`, 'error');
+        return;
+      }
     }
-  } else if (session.poll?.status === 'received') {
-    setPhoneSmsStatus(`已收到验证码：${session.poll.code}。请复制使用，完成后点击“完成订单”。`);
-  } else if (session.poll?.status === 'timeout') {
-    setPhoneSmsStatus('轮询超时（3 分钟）未收到验证码。可点击“取消退款”换号重试。', 'error');
-  } else if (session.poll?.status === 'error') {
-    setPhoneSmsStatus(session.poll.error || '轮询出错。', 'error');
+    if (session.poll?.status === 'polling') {
+      if (apiKey) {
+        renderPhoneSmsPollStatus(session);
+        startPhoneSmsPolling(session, apiKey);
+      } else {
+        setPhoneSmsStatus('轮询已暂停：缺少 HeroSMS API Key。', 'error');
+      }
+    } else if (session.poll?.status === 'received') {
+      setPhoneSmsStatus(`已收到验证码：${session.poll.code}。请复制使用，完成后点击“完成订单”。`);
+    } else if (session.poll?.status === 'timeout') {
+      setPhoneSmsStatus('轮询超时（3 分钟）未收到验证码。可点击“取消退款”换号重试。', 'error');
+    } else if (session.poll?.status === 'error') {
+      setPhoneSmsStatus(session.poll.error || '轮询出错。', 'error');
+    } else {
+      setPhoneSmsStatus(apiKey ? '平台订单仍在活动列表中，可继续完成订单或取消退款。' : '缺少 HeroSMS API Key，请先在设置中填写。', apiKey ? '' : 'error');
+    }
+  } finally {
+    setPhoneSmsOrderBusy(false);
   }
 }
 

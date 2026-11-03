@@ -27,7 +27,7 @@
   function parsePayload(text) {
     const trimmed = String(text || '').trim();
     if (!trimmed) return '';
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')) || trimmed.startsWith('"')) {
       try { return JSON.parse(trimmed); } catch { return trimmed; }
     }
     return trimmed;
@@ -77,6 +77,7 @@
       if (!response.ok) {
         const error = new Error(`${actionLabel}失败：${describePayload(payload) || response.status}`);
         error.payload = payload;
+        error.httpStatus = response.status;
         throw error;
       }
       return payload;
@@ -95,6 +96,10 @@
     if (/\bBANNED\b|\bACCOUNT_BANNED\b/i.test(text)) return '账号已被封禁';
     if (/\bNO_NUMBERS\b/i.test(text)) return '当前无可用号码';
     if (/\bEARLY_CANCEL_DENIED\b/i.test(text)) return '平台拒绝提前取消：下单后 2 分钟内不可取消（官方 SDK 定义），请稍后再试';
+    if (/^(NO_ACTIVATION|NOT_FOUND)$/i.test(text)) return '订单不存在或已结束';
+    if (/^ACTIVATION_NOT_ACTIVE$/i.test(text)) return '订单已结束或已退款';
+    if (/^OTP_RECEIVED$/i.test(text)) return '订单已收到验证码，平台拒绝取消退款';
+    if (/^FREE_CANCELLATION_EXPIRED$/i.test(text)) return '订单已超过免费取消时限';
     return text || '未知错误';
   }
 
@@ -280,14 +285,61 @@
         status: Math.floor(Number(status) || 0),
       }, 'HeroSMS 更新订单状态');
     } catch (error) {
-      throw new Error(`更新订单状态失败：${localizedReason(error?.payload || error?.message)}`);
+      const wrapped = new Error(`更新订单状态失败：${localizedReason(error?.payload || error?.message)}`);
+      wrapped.payload = error.payload;
+      wrapped.httpStatus = error.httpStatus;
+      throw wrapped;
     }
     const text = describePayload(payload);
-    // 部分平台以 200 返回拒绝信息，同样转成中文错误。
-    if (/\bEARLY_CANCEL_DENIED\b/i.test(text) || isTerminalError(text)) {
-      throw new Error(`更新订单状态失败：${localizedReason(text)}`);
+    const expected = { 3: 'ACCESS_RETRY_GET', 6: 'ACCESS_ACTIVATION', 8: 'ACCESS_CANCEL' }[status];
+    // 只接受对应操作的成功码，空响应和未知返回不能视为退款成功。
+    if (!expected || text !== expected) {
+      const error = new Error(`更新订单状态失败：${localizedReason(payload)}`);
+      error.payload = payload;
+      throw error;
     }
     return text;
+  }
+
+  // 官方兼容 API：status=success、data 数组，start/limit 分页（每页最多 100）。
+  // 文档：https://hero-sms.com/docs/v1/openapi.json
+  async function hasActiveActivation(apiKey, activationId) {
+    const seen = new Set();
+    for (let start = 0; start < 10000; start += 100) {
+      const payload = await fetchPayload(apiKey, {
+        action: 'getActiveActivations', start, limit: 100,
+      }, 'HeroSMS 查询活动订单');
+      if (payload?.status !== 'success' || !Array.isArray(payload.data) || payload.data.length > 100
+        || payload.data.some((order) => !order || !['string', 'number'].includes(typeof order.activationId)
+          || !String(order.activationId).trim())) {
+        throw new Error(`查询活动订单失败：${localizedReason(payload)}`);
+      }
+      for (const order of payload.data) {
+        const id = String(order.activationId);
+        if (id === String(activationId)) return true;
+        if (seen.has(id)) throw new Error('查询活动订单失败：平台返回重复分页，请稍后重试。');
+        seen.add(id);
+      }
+      if (payload.data.length < 100) return false;
+    }
+    throw new Error('查询活动订单失败：订单列表过长，无法确认订单是否已结束。');
+  }
+
+  async function closeActivation(apiKey, activationId, status) {
+    try {
+      await setActivationStatus(apiKey, activationId, status);
+      return { alreadyEnded: false };
+    } catch (error) {
+      // 网络、服务端故障、鉴权及账号错误不触发本地清理。
+      if (error.payload === undefined || [401, 403].includes(error.httpStatus)
+        || error.httpStatus >= 500 || isTerminalError(error.payload)) throw error;
+      try {
+        if (!await hasActiveActivation(apiKey, activationId)) return { alreadyEnded: true };
+      } catch (checkError) {
+        throw new Error(`${error.message}；无法核对活动订单：${checkError.message}`);
+      }
+      throw error;
+    }
   }
 
   return {
@@ -302,6 +354,8 @@
     acquireNumberForCountry,
     fetchActivationStatus,
     setActivationStatus,
+    hasActiveActivation,
+    closeActivation,
     // 状态码：3 = 请求再次发送短信，6 = 完成订单，8 = 取消并退款。
     STATUS_REQUEST_ADDITIONAL: 3,
     STATUS_FINISH: 6,
