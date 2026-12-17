@@ -154,16 +154,16 @@ async function requestJson(url, options = {}) {
   }
 }
 
+function cpaRequestHeaders(config) {
+  const key = clean(config.cpaAdminKey) || clean(config.cpaManagementKey);
+  if (!key) throw new Error('请填写面板 Admin Key 或 CPA 管理密钥。');
+  return { Authorization: `Bearer ${key}`, 'X-Management-Key': key };
+}
+
 async function requestCpaAuthUrl(config) {
-  const managementKey = clean(config.cpaManagementKey);
-  if (!managementKey) throw new Error('请填写 CPA 管理密钥。');
+  const headers = cpaRequestHeaders(config);
   const origin = normalizeUrl(config.cpaUrl).origin;
-  const result = await requestJson(`${origin}/v0/management/codex-auth-url`, {
-    headers: {
-      Authorization: `Bearer ${managementKey}`,
-      'X-Management-Key': managementKey,
-    },
-  });
+  const result = await requestJson(`${origin}/v0/management/codex-auth-url`, { headers });
   const authUrl = clean(result?.url || result?.auth_url || result?.authUrl || result?.data?.url || result?.data?.auth_url);
   if (!/^https?:\/\//i.test(authUrl)) throw new Error('CPA 未返回有效的 OAuth 授权地址。');
   return { authUrl, oauthState: clean(result?.state || result?.auth_state || result?.authState) || stateFromAuthUrl(authUrl), origin };
@@ -310,14 +310,11 @@ function credentialsFromExchange(data) {
 }
 
 async function submitCpaCallback(config, run, callback) {
-  if (!clean(config.cpaManagementKey)) throw new Error('CPA 管理密钥不存在，请重新填写后重试。');
+  const headers = cpaRequestHeaders(config);
   const origin = run.origin || normalizeUrl(config.cpaUrl).origin;
   const result = await requestJson(`${origin}/v0/management/oauth-callback`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.cpaManagementKey}`,
-      'X-Management-Key': config.cpaManagementKey,
-    },
+    headers,
     body: { provider: 'codex', redirect_url: callback.url },
   });
   // 记录待设置权重的新账号定位信息：授权邮箱 + 服务地址 + 授权开始时间。
@@ -450,15 +447,8 @@ function selectCpaCodexTarget(files, wantedEmail, startedAt) {
 // CPA 授权成功后，定位新保存的 codex 账号并调用 auth-files/fields 接口
 // 设置优先级 100、权重 1（CPA 后台保存账号需数秒，轮询等待）。
 async function applyCpaPriorityWeight(pending, config) {
-  // 该接口经由管理面板校验密钥，面板 Admin Key 可能与 CPA 管理密钥不同，
-  // 优先使用面板 Admin Key，留空时回退到 CPA 管理密钥。
-  const adminKey = clean(config.cpaAdminKey) || clean(config.cpaManagementKey);
-  if (!adminKey) throw new Error('面板 Admin Key 或 CPA 管理密钥不存在，请填写后重试。');
+  const headers = cpaRequestHeaders(config);
   const origin = pending.origin || normalizeUrl(config.cpaUrl).origin;
-  const headers = {
-    Authorization: `Bearer ${adminKey}`,
-    'X-Management-Key': adminKey,
-  };
   const wantedEmail = clean(pending.email).toLowerCase();
   const deadline = Date.now() + 30000;
   let target = null;
