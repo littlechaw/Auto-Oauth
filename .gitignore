@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.DS_Store
+
+# 本地账号库和运行时配置，不进入版本库
+accounts.json
+*.local.json
+*.local.yaml
+*.local.yml
+*.secret
+secrets/
+.env
+.env.*
+!.env.example

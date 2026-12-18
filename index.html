@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Auto OAuth Desktop</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L4 5v6c0 5.25 3.4 10.05 8 11 4.6-.95 8-5.75 8-11V5l-8-3z"/>
+              <path d="M9.5 12l1.8 1.8L15 10"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>多账号授权中心</h1>
+            <p class="subtitle">管理账号凭据与状态，按顺序完成 CPA OAuth 授权</p>
+          </div>
+        </div>
+        <div class="top-actions">
+          <nav class="page-nav" aria-label="主页面">
+            <button id="page-accounts" class="nav-tab active" type="button">账号库</button>
+            <button id="page-settings" class="nav-tab" type="button">统一设置</button>
+          </nav>
+          <button id="new-account" class="button primary" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>新增账号</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="panel account-panel">
+        <div class="panel-heading">
+          <div class="heading-title">
+            <h2>账号库</h2>
+            <span id="account-count" class="count">0</span>
+          </div>
+        </div>
+        <div id="account-list" class="account-list"></div>
+        <div id="empty-state" class="empty-state">
+          <div class="empty-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M19 8v6M22 11h-6"/>
+            </svg>
+          </div>
+          <p>还没有账号，点击右上角“新增账号”开始。</p>
+        </div>
+      </aside>
+
+      <section class="content-column">
+        <section class="panel settings-panel">
+          <div class="panel-heading">
+            <div class="heading-stack">
+              <h2>统一服务设置</h2>
+              <p class="panel-desc">全局 CPA 接入地址与接码平台密钥，对所有账号统一生效</p>
+            </div>
+            <span id="settings-status" class="status-pill">未保存</span>
+          </div>
+          <form id="settings-form" class="panel-body">
+            <div class="field-grid">
+              <label class="wide">
+                <span>CPA 地址</span>
+                <input id="settings-cpa-url" type="url" placeholder="https://host/management.html">
+              </label>
+              <label>
+                <span>CPAMP Admin Key</span>
+                <input id="settings-cpa-admin-key" type="text" placeholder="CPAMP 登录密钥" autocomplete="off">
+              </label>
+              <label>
+                <span>CPA 管理密钥</span>
+                <input id="settings-cpa-management-key" type="text" placeholder="直连 CPA 管理密钥" autocomplete="off">
+              </label>
+              <label>
+                <span>HeroSMS API Key</span>
+                <input id="settings-hero-api-key" type="text" placeholder="HeroSMS API Key" autocomplete="off">
+              </label>
+              <label>
+                <span>DogeSMS API Key</span>
+                <input id="settings-doge-api-key" type="text" placeholder="DogeSMS API Key" autocomplete="off">
+              </label>
+            </div>
+            <div class="form-footer">
+              <p class="hint">仅在本机运行，密码和服务密钥会直接显示并保存在本地配置文件中。</p>
+              <div class="form-actions">
+                <button class="button primary" type="submit">保存统一设置</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel account-editor">
+          <div class="panel-heading">
+            <div class="heading-stack">
+              <h2 id="editor-title">新增账号</h2>
+              <p class="panel-desc">填写 OpenAI 登录凭据与 2FA 辅助链接</p>
+            </div>
+            <span id="account-status" class="status-pill">未保存</span>
+          </div>
+          <form id="account-form" class="panel-body">
+            <div class="field-grid">
+              <label>
+                <span>显示名称</span>
+                <input id="label" type="text" placeholder="例如：主账号">
+              </label>
+              <label>
+                <span>OpenAI 邮箱</span>
+                <input id="email" type="email" autocomplete="username" placeholder="name@example.com" required>
+              </label>
+              <label>
+                <span>密码</span>
+                <input id="password" type="text" autocomplete="off" placeholder="请输入密码">
+              </label>
+              <label>
+                <span>2FA 地址</span>
+                <input id="two-factor-url" type="url" placeholder="https://...">
+              </label>
+            </div>
+            <div class="form-footer">
+              <p class="hint">密码会直接显示并保存在本机配置文件中。</p>
+              <div class="form-actions">
+                <button id="delete-account" class="button danger" type="button" disabled>删除账号</button>
+                <button class="button primary" type="submit">保存账号</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel sms-panel">
+          <div class="panel-heading">
+            <div class="heading-stack">
+              <h2>短信接码</h2>
+              <p class="panel-desc">查询接码平台余额、申请临时号码并自动轮询验证码</p>
+            </div>
+            <span id="sms-status-pill" class="status-pill">空闲</span>
+          </div>
+          <div class="panel-body sms-body">
+            <div class="sms-toolbar">
+              <div class="sms-provider-tabs" role="tablist" aria-label="接码平台">
+                <button class="segment-btn sms-provider active" data-provider="hero" type="button">HeroSMS</button>
+                <button class="segment-btn sms-provider" data-provider="doge" type="button">DogeSMS</button>
+              </div>
+              <span id="sms-balance-result" class="balance-badge" role="status"></span>
+            </div>
+            <div class="sms-controls">
+              <label>
+                <span>国家 / 地区</span>
+                <select id="sms-country"></select>
+              </label>
+              <div class="sms-control-buttons">
+                <button id="sms-balance" class="button secondary" type="button">查余额</button>
+                <button id="sms-acquire" class="button primary" type="button">获取号码</button>
+              </div>
+            </div>
+            <div id="sms-session" class="sms-session empty-state">还没有短信订单。</div>
+            <div class="sms-footer">
+              <div class="sms-actions">
+                <button id="sms-retry" class="button secondary" type="button" disabled>换号重试</button>
+                <button id="sms-finish" class="button secondary" type="button" disabled>完成订单</button>
+                <button id="sms-cancel" class="button danger" type="button" disabled>取消退款</button>
+              </div>
+              <p id="sms-message" class="run-message">填写对应平台 API Key 后可以获取号码。</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel authorization-panel">
+          <div class="panel-heading">
+            <div class="heading-stack">
+              <h2>授权任务</h2>
+              <p class="panel-desc">启动并实时追踪当前选中账号的 CPA OAuth 流程</p>
+            </div>
+            <span id="run-badge" class="status-pill">空闲</span>
+          </div>
+          <div class="panel-body auth-body">
+            <div class="run-summary">
+              <div class="metric-card">
+                <span>当前账号</span>
+                <strong id="run-account">未选择</strong>
+              </div>
+              <div class="metric-card">
+                <span>当前阶段</span>
+                <strong id="run-phase">等待开始</strong>
+              </div>
+              <div class="metric-card">
+                <span>更新时间</span>
+                <strong id="run-time">—</strong>
+              </div>
+            </div>
+            <p id="run-message" class="run-message">选择账号并保存后，可以开始 CPA 授权。</p>
+            <div class="run-actions">
+              <button id="start-auth" class="button primary" type="button" disabled>开始 CPA 授权</button>
+              <button id="cancel-auth" class="button secondary" type="button" disabled>取消任务</button>
+            </div>
+          </div>
+          <div id="code-box" class="code-box hidden">
+            <label>
+              <span>邮箱或短信验证码</span>
+              <input id="one-time-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="输入验证码后提交">
+            </label>
+            <button id="submit-code" class="button primary" type="button">提交验证码</button>
+          </div>
+        </section>
+
+        <section class="panel log-panel">
+          <div class="panel-heading">
+            <div class="heading-title">
+              <h2>运行记录</h2>
+            </div>
+            <button id="clear-log" class="text-button" type="button">清空记录</button>
+          </div>
+          <div id="activity-log" class="activity-log"></div>
+        </section>
+      </section>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>
