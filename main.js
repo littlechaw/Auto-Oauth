@@ -3,7 +3,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { AccountStore } = require('./store');
-const { requestAuthUrl, submitCallback } = require('./cpa');
+const { requestAuthUrl, submitCallback, setCredentialPriority } = require('./cpa');
 const { DogeSmsClient, HeroSmsClient } = require('./sms');
 
 const CALLBACK_HOST = '127.0.0.1';
@@ -419,6 +419,17 @@ function registerIpc() {
     await store.remove(id);
     await broadcastAccounts();
     return { ok: true };
+  });
+  ipcMain.handle('cpa:set-priority', async (_event, id) => {
+    try {
+      const account = cpaAccount(await store.getWithSecrets(id), await store.getSettingsWithSecrets());
+      if (!account) throw new Error('账号不存在。');
+      if (currentRun) throw new Error('请在授权任务结束后再设置优先级。');
+      await setCredentialPriority(account);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error.name === 'TimeoutError' ? 'CPA 请求超时，请在面板核对设置结果。' : error.message };
+    }
   });
   ipcMain.handle('auth:start', (_event, id) => startAuthorization(id));
   ipcMain.handle('auth:cancel', () => cancelAuthorization());

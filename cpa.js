@@ -67,4 +67,39 @@ async function submitCallback(account, callbackUrl) {
   });
 }
 
-module.exports = { normalizeOrigin, requestAuthUrl, submitCallback };
+async function setCredentialPriority(account) {
+  const email = clean(account.email).toLowerCase();
+  if (!email) throw new Error('请先填写并保存账号邮箱。');
+  const url = `${normalizeOrigin(account.cpaUrl)}/v0/management/auth-files`;
+  const headers = headersFor(account);
+  const signal = AbortSignal.timeout(15000);
+  const result = await requestJson(url, { headers, signal });
+  if (!Array.isArray(result?.files)) throw new Error('CPA 未返回有效的凭证列表。');
+  const matches = result.files.filter((file) => clean(file?.provider || file?.type).toLowerCase() === 'codex'
+    && clean(file?.email).toLowerCase() === email);
+  if (!matches.length) throw new Error('未找到 CPA 凭证。');
+  if (matches.length > 1) throw new Error('匹配到多条 CPA 凭证，未修改。');
+  const [target] = matches;
+  const status = clean(target.status).toLowerCase();
+  const statusMessage = clean(target.status_message).toLowerCase();
+  if (status === 'expired' || ['token expired', 'unauthorized (refresh token invalid)'].includes(statusMessage)) {
+    throw new Error('CPA 凭证已失效，请重新授权。');
+  }
+  if (target.disabled === true || target.unavailable === true || (status && status !== 'active')) {
+    throw new Error('CPA 凭证当前不可用，未修改。');
+  }
+  const name = clean(target.name);
+  if (!name) throw new Error('CPA 未返回凭证文件名，无法修改。');
+  if (result.files.some((file) => file !== target && (file?.name === name || file?.id === name))) {
+    throw new Error('CPA 凭证文件名冲突，未修改。');
+  }
+  const updated = await requestJson(`${url}/fields`, {
+    method: 'PATCH',
+    headers,
+    signal,
+    body: { name, priority: 100, weight: 10 },
+  });
+  if (updated?.status !== 'ok') throw new Error('CPA 未确认修改成功，请在面板核对。');
+}
+
+module.exports = { normalizeOrigin, requestAuthUrl, submitCallback, setCredentialPriority };

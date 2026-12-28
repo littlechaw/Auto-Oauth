@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveAccount: (account) => ipcRenderer.invoke('accounts:save', account),
   deleteAccount: (id) => ipcRenderer.invoke('accounts:delete', id),
   startAuthorization: (id) => ipcRenderer.invoke('auth:start', id),
+  setCpaPriority: (id) => ipcRenderer.invoke('cpa:set-priority', id),
   cancelAuthorization: () => ipcRenderer.invoke('auth:cancel'),
   submitCode: (code) => ipcRenderer.invoke('auth:submit-code', code),
   getSmsState: () => ipcRenderer.invoke('sms:state'),

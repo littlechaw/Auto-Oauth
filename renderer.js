@@ -1,5 +1,5 @@
 const api = window.electronAPI;
-const state = { accounts: [], selectedId: '', run: null, logs: [], settings: null, sms: null, smsProvider: 'hero' };
+const state = { accounts: [], selectedId: '', run: null, settingCpaPriority: false, logs: [], settings: null, sms: null, smsProvider: 'hero' };
 const fields = {
   label: document.querySelector('#label'),
   email: document.querySelector('#email'),
@@ -119,11 +119,12 @@ function renderRun() {
 }
 
 function updateButtons() {
-  const hasAccount = Boolean(selectedAccount());
+  const account = selectedAccount();
   const running = Boolean(state.run?.type === 'working');
-  document.querySelector('#start-auth').disabled = !hasAccount || running;
+  document.querySelector('#start-auth').disabled = !account || running || state.settingCpaPriority;
+  document.querySelector('#set-cpa-priority').disabled = !account?.email || running || state.settingCpaPriority;
   document.querySelector('#cancel-auth').disabled = !running;
-  document.querySelector('#delete-account').disabled = !hasAccount || running;
+  document.querySelector('#delete-account').disabled = !account || running;
 }
 
 function selectAccount(id) {
@@ -205,6 +206,27 @@ document.querySelector('#start-auth').addEventListener('click', async () => {
     addLog('working', `已启动 ${account.email} 的授权任务。`);
   } catch (error) {
     addLog('error', error.message || '启动授权失败。');
+  }
+});
+
+document.querySelector('#set-cpa-priority').addEventListener('click', async () => {
+  const account = selectedAccount();
+  if (!account?.email || state.settingCpaPriority) return;
+  const message = document.querySelector('#run-message');
+  state.settingCpaPriority = true;
+  updateButtons();
+  message.textContent = `正在查询 ${account.email} 的 CPA 凭证…`;
+  try {
+    const result = await api.setCpaPriority(account.id);
+    if (!result.ok) throw new Error(result.message);
+    message.textContent = `${account.email}：已设置 CPA 优先级 100、权重 10。`;
+    addLog('success', message.textContent);
+  } catch (error) {
+    message.textContent = `${account.email}：${error.message || '设置 CPA 优先级失败。'}`;
+    addLog('error', message.textContent);
+  } finally {
+    state.settingCpaPriority = false;
+    updateButtons();
   }
 });
 
